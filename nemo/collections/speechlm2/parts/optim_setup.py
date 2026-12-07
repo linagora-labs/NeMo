@@ -57,6 +57,7 @@ def configure_optimizers(model: LightningModule):
         exclude_patterns=model.cfg.get("freeze_params", []),
         keep_patterns=model.cfg.get("prevent_freeze_params", []),
     )
+    parameters = _split_trainable_tokens_group(model, parameters)
     optimizer = safe_instantiate(model.cfg.optimizer, parameters, _convert_='all')
     patch_flashoptim_uneven_shard_support(optimizer)
     ans = {"optimizer": optimizer}
@@ -64,6 +65,25 @@ def configure_optimizers(model: LightningModule):
         lr_scheduler = safe_instantiate(model.cfg.lr_scheduler, optimizer)
         ans["lr_scheduler"] = {"scheduler": lr_scheduler, "interval": "step", "frequency": 1}
     return ans
+
+
+def _split_trainable_tokens_group(model: LightningModule, parameters: Iterable[torch.nn.Parameter]):
+    """Give the PEFT trainable-token rows (``model.trainable_tokens``) their own param group.
+
+    These rows hold full embedding values (rms ~6e-3 on Luciole), not small deltas: the LoRA lr
+    moves them by a whole row norm in a few dozen steps, and weight decay would pull them to 0.
+    ``model.trainable_tokens_lr`` sets their lr; their weight decay is always 0.
+    """
+    lr = model.cfg.get("trainable_tokens_lr", None)
+    if lr is None:
+        return parameters
+    tokens = {id(p) for n, p in model.named_parameters() if ".trainable_tokens_delta." in n}
+    assert tokens, "trainable_tokens_lr is set but the model has no trainable_tokens"
+    parameters = list(parameters)
+    return [
+        {"params": [p for p in parameters if id(p) not in tokens]},
+        {"params": [p for p in parameters if id(p) in tokens], "lr": lr, "weight_decay": 0.0},
+    ]
 
 
 def configure_optimizers_exclude_norm_from_wd(model: LightningModule):

@@ -51,6 +51,7 @@ from nemo.collections.speechlm2.parts.pretrained import (
     move_embedding,
     setup_speech_encoder,
 )
+from nemo.collections.speechlm2.parts.trainable_tokens import rename_tokens
 from nemo.core.neural_types import AudioSignal, LabelsType, LengthsType, MaskType, NeuralType
 from nemo.utils import logging
 from nemo.utils.dtype import str_to_dtype
@@ -102,6 +103,8 @@ class SALM(LightningModule, HFHubMixin):
         self.tokenizer = AutoTokenizer(
             tokenizer_src, use_fast=True, trust_remote_code=self.cfg.get("trust_remote_code", False)
         )
+        # model.token_renames: e.g. {"<unused8>": "<fr>"}, so the tags in the text map to those ids.
+        rename_tokens(self.tokenizer.tokenizer, self.cfg.get("token_renames", None))
         self.tokenizer.add_special_tokens({"additional_special_tokens": [self.audio_locator_tag]})
         self.llm = load_pretrained_hf(
             self.cfg.pretrained_llm,

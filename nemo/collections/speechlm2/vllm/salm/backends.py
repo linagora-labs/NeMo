@@ -40,6 +40,7 @@ import torch
 from vllm.config import VllmConfig
 from vllm.logger import init_logger
 
+from nemo.collections.speechlm2.parts.trainable_tokens import merge_trainable_token_rows
 from nemo.collections.speechlm2.vllm.salm.audio import _pad_to_vocab_size
 
 logger = init_logger(__name__)
@@ -166,7 +167,11 @@ class TransformerBackend(_BaseBackend):
         self, weights: Iterable[tuple[str, torch.Tensor]]
     ) -> Iterable[tuple[str, torch.Tensor]]:
         lora_cfg = getattr(self.config, "lora", None)
-        return list(_merge_lora_weights(list(weights), lora_cfg))
+        # model.trainable_tokens rows first: their base weights carry a PEFT ``.base_layer.`` name
+        # that the LoRA merge would otherwise take for a LoRA-wrapped layer.
+        token_ids = getattr(self.config, "trainable_token_ids", None)
+        weights = list(merge_trainable_token_rows(dict(weights), token_ids).items())
+        return list(_merge_lora_weights(weights, lora_cfg))
 
     def nemo_to_hf_llm_weights(
         self, weights: Iterable[tuple[str, torch.Tensor]]
