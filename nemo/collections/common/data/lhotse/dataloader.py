@@ -125,6 +125,8 @@ class LhotseDataLoadingConfig:
     prompt_format: str | None = None  # when provided, we'll apply the prompt in addition to the tokenizer
     use_multimodal_sampling: bool = False
     audio_locator_tag: str | None = None  # global audio placeholder token, propagates to datasets in input_cfg
+    # joins the consecutive same-role turns of a conversation (a text prompt and its audio) into one message
+    turn_separator: str = " "
     token_equivalent_duration: float | None = None
     batch_tokens: int | None = None
     quadratic_factor: float | None = None
@@ -850,7 +852,13 @@ def get_lhotse_sampler_from_config(config, global_rank, world_size, tokenizer=No
 
         if config.prompt_format is not None:
             cuts = cuts.map(
-                partial(tokenize_with_prompt, tokenizer=tokenizer, prompt_format=config.prompt_format), apply_fn=None
+                partial(
+                    tokenize_with_prompt,
+                    tokenizer=tokenizer,
+                    prompt_format=config.prompt_format,
+                    turn_separator=config.turn_separator,
+                ),
+                apply_fn=None,
             )
         else:
             if not isinstance(tokenizer, TokenizerWrapper):
@@ -1216,10 +1224,17 @@ def tokenize(example, tokenizer):
     return example
 
 
-def tokenize_with_prompt(example, tokenizer, prompt_format: str | PromptFormatter, **prompt_kwargs):
-    """Tokenize the example with the provided tokenizer and prompt format."""
+def tokenize_with_prompt(
+    example, tokenizer, prompt_format: str | PromptFormatter, turn_separator: str = " ", **prompt_kwargs
+):
+    """Tokenize the example with the provided tokenizer and prompt format. turn_separator joins the
+    consecutive same-role turns of a multimodal conversation (a text prompt and its audio)."""
+    from nemo.collections.common.data.lhotse.text_adapters import NeMoMultimodalConversation
+
     if isinstance(prompt_format, str):
         prompt_format = PromptFormatter.resolve(prompt_format)(tokenizer)
+    if isinstance(example, NeMoMultimodalConversation):
+        prompt_kwargs["turn_separator"] = turn_separator
     encoded = apply_prompt_format_fn(example, prompt_format, **prompt_kwargs)
     for key, value in encoded.items():
         setattr(example, key, value)

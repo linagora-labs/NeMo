@@ -163,9 +163,10 @@ def drop_in_memory_data(conversations: CutSet) -> CutSet:
 
 @registered_prompt_format_fn(NeMoMultimodalConversation, Llama2PromptFormatter)
 def default_multimodal_conversation_prompt_format_fn(
-    example: NeMoMultimodalConversation, prompt: Llama2PromptFormatter, **prompt_kwargs
+    example: NeMoMultimodalConversation, prompt: Llama2PromptFormatter, turn_separator: str = " ", **prompt_kwargs
 ):
-    # Collapse consecutive same-role turns into single turn for proper prompt formatting.
+    # Collapse consecutive same-role turns into single turn for proper prompt formatting,
+    # joined by turn_separator.
     turns = groupby(
         [
             {
@@ -177,7 +178,7 @@ def default_multimodal_conversation_prompt_format_fn(
         key=lambda turn: turn["role"],
     )
     turns = [
-        {"role": role, "slots": {"message": " ".join(t["slots"]["message"] for t in turn_grp)}}
+        {"role": role, "slots": {"message": turn_separator.join(t["slots"]["message"] for t in turn_grp)}}
         for role, turn_grp in turns
     ]
     if hasattr(example, "system_prompt"):
