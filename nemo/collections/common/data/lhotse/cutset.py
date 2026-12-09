@@ -2031,20 +2031,23 @@ def _user_text_with_timestamps(words, tokenizer, frame_length: float, sup_start:
     return " ".join(parts), next_free * frame_length
 
 
-def _simultaneous_answer_words(words, answer: str, lag: float, wait_words: int):
+def _simultaneous_answer_words(words, answer: str, lag: float, wait_words: int, translation: bool):
     """Emission times of the answer words while the user speaks (``agent_timing: simultaneous``).
 
     ``words`` are the user's ``(word, start, end)`` on the timeline. Returns ``(answer word, None, time)``
-    for ``_user_text_with_timestamps``, which emits a word's tokens from ``time``:
+    for ``_user_text_with_timestamps``, which emits a word's tokens from ``time``, or ``None`` for a
+    transcription whose answer is not the aligned words:
 
-    * transcription (the answer's words are the aligned words, as for the ASR manifests aligned by
-      align_asr_manifests.py): each word at its own end + ``lag``;
-    * otherwise (translation): no word-level correspondence, answer word ``i`` of ``n`` is emitted at the end
-      of source word ``ceil((i + 1) * n_src / n) - 1 + wait_words`` (proportional progress, wait-k style;
-      the last source word at most) + ``lag``.
+    * transcription (``translation`` false): the answer's words must be the aligned ``user_words``; each word
+      at its own end + ``lag``;
+    * translation: no word-level correspondence, answer word ``i`` of ``n`` is emitted at the end of source
+      word ``ceil((i + 1) * n_src / n) - 1 + wait_words`` (proportional progress, wait-k style; the last
+      source word at most) + ``lag``.
     """
     answer_words = answer.split()
-    if [w for w, _, _ in words] == answer_words:
+    if not translation:
+        if [w for w, _, _ in words] != answer_words:
+            return None
         return [(w, None, end + lag) for w, _, end in words]
     n_src, n = len(words), len(answer_words)
     return [
@@ -2068,6 +2071,7 @@ def _convert_conversation_to_duplex(
     agent_timing: str = "after",
     lag: float = 0.16,
     wait_words: int = 2,
+    translation: bool = False,
 ):
     """Helper for ``conversation_as_duplex``; module-level so that it can be pickled.
 
@@ -2159,8 +2163,16 @@ def _convert_conversation_to_duplex(
             # start, never at frame 0 of the timeline: there it would only be an input (inference feeds <pad>),
             # never a label. The answer tokens follow the word timestamps, EOS `hold` after the last one.
             agent_start = user_start + frame_length
+            answer_words = _simultaneous_answer_words(words, answer, lag, wait_words, translation)
+            if answer_words is None:
+                # Constant message: shown once per process, not once per line.
+                warnings.warn(
+                    "conversation_as_duplex: transcription answers that are not their aligned user_words are "
+                    "dropped; set `translation: true` on translation datasets"
+                )
+                return None
             agent_text, text_end = _user_text_with_timestamps(
-                _simultaneous_answer_words(words, answer, lag, wait_words),
+                answer_words,
                 tokenizer,
                 frame_length,
                 agent_start,
@@ -2248,9 +2260,10 @@ def read_conversation_as_duplex(config) -> tuple[CutSet, bool]:
     Its BOS is one frame after the user turn start, its tokens are timestamped text (the duplex dataset needs
     ``agent_text_timestamps: true``) emitted from:
 
-    * each word's end + ``lag`` when the answer's words are the aligned ``user_words`` (transcription);
-    * otherwise (translation), answer word ``i`` of ``n`` at the end of source word
-      ``ceil((i + 1) * n_src / n) - 1 + wait_words`` + ``lag``;
+    * transcription (default): each word's end + ``lag``; the answer's words must be the aligned
+      ``user_words``, other conversations are dropped (with a warning);
+    * ``translation: true`` (set on the translation datasets): answer word ``i`` of ``n`` at the end of
+      source word ``ceil((i + 1) * n_src / n) - 1 + wait_words`` + ``lag``;
 
     pushed later while the previous word's tokens are still being emitted, then EOS ``hold`` after the last
     token. The next exchange starts ``gap`` (+ jitter) after the later of the audio end and that EOS.
@@ -2274,7 +2287,8 @@ def read_conversation_as_duplex(config) -> tuple[CutSet, bool]:
           asr_loss: true
           agent_timing: after      # or simultaneous
           lag: 0.16                # simultaneous: seconds after the word end
-          wait_words: 2            # simultaneous, non-transcription answers: extra source words waited for
+          wait_words: 2            # simultaneous translation: extra source words waited for
+          translation: false       # simultaneous: true for translation datasets (wait-k timing)
     """
     tokenizer_path = config.get("tokenizer", None) or os.environ.get("LLM_MODEL")
     assert tokenizer_path, "conversation_as_duplex needs `tokenizer` in its config or the LLM_MODEL env variable."
@@ -2294,6 +2308,7 @@ def read_conversation_as_duplex(config) -> tuple[CutSet, bool]:
         agent_timing=config.get("agent_timing", "after"),
         lag=config.get("lag", 0.16),
         wait_words=config.get("wait_words", 2),
+        translation=config.get("translation", False),
     )
     # apply_fn=None: the default (is_cut) would silently skip the conversations.
     return cuts.map(convert_fn, apply_fn=None).filter(_is_not_none), is_tarred
