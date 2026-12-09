@@ -62,6 +62,33 @@ def rename_tokens(hf_tokenizer, renames: Mapping[str, str] | None) -> None:
         hf_tokenizer._tokenizer = Tokenizer.from_str(json.dumps(state))
 
 
+def set_prepend_scheme(hf_tokenizer, scheme: str | None) -> None:
+    """Set the ``prepend_scheme`` of the Metaspace pre-tokenizer and decoder (``model.tokenizer_prepend_scheme``).
+
+    ``first`` (SentencePiece-like default) writes a ``▁`` before the first word of a text tokenized
+    alone (``Bonjour`` -> ``▁Bonjour``) and drops it at decoding; ``never`` keeps the text as is, so
+    a text tokenized alone gives the same tokens as inside the chat template. Idempotent.
+
+    Args:
+        hf_tokenizer: A transformers fast tokenizer, changed in place.
+        scheme: ``first``, ``always`` or ``never``; None leaves the tokenizer as is.
+    """
+    if scheme is None:
+        return
+    from tokenizers import Tokenizer
+
+    state = json.loads(hf_tokenizer._tokenizer.to_str())
+    found = 0
+    for part in ("pre_tokenizer", "decoder"):
+        component = state.get(part) or {}
+        for item in component.get("pretokenizers", component.get("decoders", [component])):
+            if item.get("type") == "Metaspace":
+                item["prepend_scheme"] = scheme
+                found += 1
+    assert found, "tokenizer_prepend_scheme: the tokenizer has no Metaspace pre-tokenizer or decoder"
+    hf_tokenizer._tokenizer = Tokenizer.from_str(json.dumps(state))
+
+
 def merge_trainable_token_rows(
     weights: Mapping[str, torch.Tensor], token_ids: list[int] | None
 ) -> dict[str, torch.Tensor]:
