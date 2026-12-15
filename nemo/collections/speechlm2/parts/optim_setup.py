@@ -58,6 +58,7 @@ def configure_optimizers(model: LightningModule):
         keep_patterns=model.cfg.get("prevent_freeze_params", []),
     )
     parameters = _split_trainable_tokens_group(model, parameters)
+    parameters = _split_param_lr_groups(model, parameters)
     optimizer = safe_instantiate(model.cfg.optimizer, parameters, _convert_='all')
     patch_flashoptim_uneven_shard_support(optimizer)
     ans = {"optimizer": optimizer}
@@ -84,6 +85,40 @@ def _split_trainable_tokens_group(model: LightningModule, parameters: Iterable[t
         {"params": [p for p in parameters if id(p) not in tokens]},
         {"params": [p for p in parameters if id(p) in tokens], "lr": lr, "weight_decay": 0.0},
     ]
+
+
+def _split_param_lr_groups(model: LightningModule, parameters):
+    """Give the parameters matched by ``model.param_lrs`` (regex on the parameter name -> lr) their own
+    param groups with that lr, e.g. ``{"^perception\\.encoder\\.layers\\.(22|23)\\.": 2e-5}``.
+
+    The first matching pattern wins; a group keeps its other options (e.g. the trainable-token group's
+    weight decay 0). The lr scheduler scales each group from its own lr.
+    """
+    lrs = model.cfg.get("param_lrs", None)
+    if not lrs:
+        return parameters
+    patterns = [(re.compile(p), float(lr)) for p, lr in lrs.items()]
+    names = {id(p): n for n, p in model.named_parameters()}
+    groups = list(parameters)
+    if not groups or not isinstance(groups[0], dict):
+        groups = [{"params": groups}]
+    out, counts = [], {p.pattern: 0 for p, _ in patterns}
+    for group in groups:
+        split = {None: []} | {p.pattern: [] for p, _ in patterns}
+        for param in group["params"]:
+            match = next((p for p, _ in patterns if p.match(names[id(param)])), None)
+            split[None if match is None else match.pattern].append(param)
+        if split[None]:
+            out.append({**group, "params": split[None]})
+        for p, lr in patterns:
+            if split[p.pattern]:
+                out.append({**group, "params": split[p.pattern], "lr": lr})
+                counts[p.pattern] += sum(x.numel() for x in split[p.pattern])
+    unmatched = [p for p, n in counts.items() if n == 0]
+    assert not unmatched, f"param_lrs: patterns matching no trainable parameter: {unmatched}"
+    for p, lr in patterns:
+        logging.info(f"param_lrs: {counts[p.pattern]} parameters matching {p.pattern!r} at lr {lr}")
+    return out
 
 
 def configure_optimizers_exclude_norm_from_wd(model: LightningModule):
@@ -272,3 +307,20 @@ def freeze_and_subset(
 
 def is_frozen(module: torch.nn.Module) -> bool:
     return all(not p.requires_grad for p in module.parameters())
+
+
+def eval_frozen_submodules(module: torch.nn.Module) -> None:
+    """Put the frozen part of a module in eval mode, keep the trainable part in train mode.
+
+    A fully frozen submodule goes to eval: its BatchNorm running stats and its dropout stay as
+    pretrained. A fully trainable one keeps the current mode. A partly trainable one is walked
+    down; its parameter-free children (e.g. a dropout between layers) go to eval with the frozen part.
+    """
+    params = [p.requires_grad for p in module.parameters()]
+    if not any(params):
+        module.eval()
+        return
+    if all(params):
+        return
+    for child in module.children():
+        eval_frozen_submodules(child)

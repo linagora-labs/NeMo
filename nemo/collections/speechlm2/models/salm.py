@@ -42,7 +42,7 @@ from nemo.collections.speechlm2.parts.encoder_chunking import encode_audio_with_
 from nemo.collections.speechlm2.parts.hf_hub import HFHubMixin
 from nemo.collections.speechlm2.parts.input_utils import _unpad_inputs
 from nemo.collections.speechlm2.parts.lora import maybe_install_lora
-from nemo.collections.speechlm2.parts.optim_setup import configure_optimizers, is_frozen
+from nemo.collections.speechlm2.parts.optim_setup import configure_optimizers, eval_frozen_submodules
 from nemo.collections.speechlm2.parts.pretrained import (
     _resolve_llm_config_overrides,
     delete_embeddings,
@@ -358,8 +358,7 @@ class SALM(LightningModule, HFHubMixin):
 
     def training_step(self, batch: dict, batch_idx: int):
         for m in (self.perception.preprocessor, self.perception.encoder, self.llm):
-            if is_frozen(m):
-                m.eval()
+            eval_frozen_submodules(m)
 
         inputs = self.prepare_inputs(batch)
         # Counters consumed by TrainingStatsCallback. ``attention_mask`` is 1
