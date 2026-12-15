@@ -115,6 +115,15 @@ class SALM(LightningModule, HFHubMixin):
         #       whose embeddings are not at ``llm.model.embed_tokens`` (e.g. Luciole 8B)
         #       are also supported.
         self.embed_tokens = self.llm.get_input_embeddings()
+        # Checkpoints exported with the LoRA merged into the LLM keep the embedding at its place
+        # in the LLM: load it into embed_tokens (a non-strict load would silently skip it).
+        llm_embed_key = next(f"llm.{n}" for n, p in self.llm.named_parameters() if p is self.embed_tokens.weight)
+
+        def _load_embed_from_llm_key(module, state_dict, prefix, *args):
+            if f"{prefix}embed_tokens.weight" not in state_dict and f"{prefix}{llm_embed_key}" in state_dict:
+                state_dict[f"{prefix}embed_tokens.weight"] = state_dict.pop(f"{prefix}{llm_embed_key}")
+
+        self.register_load_state_dict_pre_hook(_load_embed_from_llm_key)
         if not delete_embeddings(self.llm):
             logging.warning(
                 f"Could not locate/delete the input embedding layer on {type(self.llm).__name__}; "
